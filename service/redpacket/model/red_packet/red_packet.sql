@@ -5,6 +5,7 @@ CREATE TABLE `red_packet`
     `sender_id`               bigint                                                       NOT NULL COMMENT '发送者用户 ID',
     `session_id`              bigint                                                       NOT NULL COMMENT '会话 ID（单聊或群聊）',
     `session_type`            tinyint NULL COMMENT '会话类型：0 群聊，1 单聊',
+    `receiver_id`             bigint NULL COMMENT '接收者用户 ID（单聊红包才有，群聊为 NULL）',
     `red_packet_wrapper_text` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '恭喜发财，大吉大利' COMMENT '红包封面文案',
     `red_packet_type`         tinyint                                                      NOT NULL COMMENT '红包类型：0 普通红包，1 拼手气红包',
     `total_amount`            bigint                                                       NOT NULL COMMENT '红包总金额(单位：分)',

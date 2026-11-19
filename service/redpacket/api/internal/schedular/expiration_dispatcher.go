@@ -101,7 +101,7 @@ func dispatch(ctx context.Context, svcCtx *svc.ServiceContext, scanScript *redis
 			}
 			// 已登记进发件箱（无论新插入还是去重），从 ZSet 摘除清理；
 			// ZREM 失败也安全：下轮重扫，INSERT IGNORE 去重后再次尝试摘除。
-			if _, err := svcCtx.Redis.Zrem(constants.ExpireZSet, redPacketId); err != nil {
+			if _, err := svcCtx.Redis.ZremCtx(ctx, constants.ExpireZSet, redPacketId); err != nil {
 				logx.Errorf("从过期ZSet摘除失败，红包ID: %s, 错误: %v", redPacketId, err)
 			}
 		}

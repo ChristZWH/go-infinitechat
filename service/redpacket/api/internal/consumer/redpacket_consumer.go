@@ -92,7 +92,7 @@ func (c *CompletedConsumer) Consume(ctx context.Context, key, value string) erro
 	}
 
 	// 清理 Redis 缓存
-	c.rpSvc.CleanRedisCache(redPacketId)
+	c.rpSvc.CleanRedisCache(ctx, redPacketId)
 
 	logx.Infof("红包已领取完，清理完成。红包ID: %d", redPacketId)
 	return nil
@@ -166,7 +166,7 @@ func (c *ExpirationConsumer) Consume(ctx context.Context, key, value string) err
 	}
 	// 5. 清理缓存
 
-	c.rpSvc.CleanRedisCache(redPacketId)
+	c.rpSvc.CleanRedisCache(ctx, redPacketId)
 	c.rpSvc.RedPacketModel.DelCache(ctx, redPacketId)
 	logx.Infof("红包过期处理完成。红包ID: %d", redPacketId)
 	return nil

@@ -26,6 +26,13 @@ import (
 	"github.com/zeromicro/go-zero/core/stores/sqlx"
 )
 
+// 包级 Script 对象：Redis EVALSHA 的 SHA1 只需算一次，避免每次请求都重新 NewScript
+var (
+	receiveRedPacketScript = redis.NewScript(script.ReceiveRedPacketLua)
+	decrPendingOnceScript  = redis.NewScript(script.DecrPendingOnceLua)
+	initRedisPoolScript    = redis.NewScript(script.InitRedisPoolLua)
+)
+
 type RedPacketService struct {
 	RedPacketModel        red_packet.RedPacketModel
 	RedPacketReceiveModel red_packet_receive.RedPacketReceiveModel
@@ -88,14 +95,14 @@ func (s *RedPacketService) ExecuteReceiveLua(ctx context.Context, redPacketId, u
 	streamKey := constants.ReceiveStreamKey            // 领取事件发件箱（Redis Stream）
 	remainKey := constants.GetRemainKey(redPacketId)   // 剩余金额（DECRBY 维护）
 	pendingKey := constants.GetPendingKey(redPacketId) // 已 LPOP 未入账计数（INCR/DECR 维护）
-	script := redis.NewScript(script.ReceiveRedPacketLua)
 
-	result, err := s.rds.ScriptRunCtx(ctx, script,
+	result, err := s.rds.ScriptRunCtx(ctx, receiveRedPacketScript,
 		[]string{poolKey, recordKey, streamKey, remainKey, pendingKey},
 		strconv.FormatInt(userId, 10),
 		strconv.FormatInt(s.getRedPacketExpireMs(ctx, redPacketId), 10),
 		strconv.FormatInt(redPacketId, 10),
 		strconv.FormatInt(time.Now().UnixMilli(), 10),
+		strconv.FormatInt(int64(constants.RedisCacheExpireHours*3600), 10),
 	)
 	common.ThrowIfWithMsg(err != nil, common.SystemError, "Lua脚本执行失败", err)
 	resultList, ok := result.([]interface{})
@@ -147,9 +154,9 @@ func ToInt64(i interface{}) int64 {
 }
 
 // 查询用户在某红包中已领取的金额（从 Redis Hash）
-func (s *RedPacketService) GetReceivedAmount(redPacket, userId int64) string {
+func (s *RedPacketService) GetReceivedAmount(ctx context.Context, redPacket, userId int64) string {
 	recordKey := constants.GetRecordsKey(redPacket)
-	amountStr, _ := s.rds.Hget(recordKey, strconv.FormatInt(userId, 10))
+	amountStr, _ := s.rds.HgetCtx(ctx, recordKey, strconv.FormatInt(userId, 10))
 	if amountStr != "" {
 		amountFen, _ := strconv.ParseInt(amountStr, 10, 64)
 		return ConvertFenToYuan(amountFen)
@@ -211,7 +218,10 @@ func (s *RedPacketService) SettleReceive(ctx context.Context, userId, redPacketI
 	// 幂等：同一红包同一用户已有记录则跳过 insert（Stream at-least-once 会重投）。
 	// 但 DECR 仍需执行——由 SETNX 保证恰好一次（重投时 SETNX 已存在则跳过）。
 	existing, err := s.RedPacketReceiveModel.FindOneByRedPacketIdReceiverId(ctx, redPacketId, userId)
-	if err == nil && existing != nil {
+	if err != nil && !errors.Is(err, sqlx.ErrNotFound) {
+		return err // DB 读错误：交给 worker 重投，不要误当成「无记录」继续 INSERT
+	}
+	if existing != nil {
 		return s.decrPendingOnce(ctx, redPacketId, eventID)
 	}
 
@@ -251,23 +261,23 @@ func (s *RedPacketService) decrPendingOnce(ctx context.Context, redPacketId int6
 	pendingKey := constants.GetPendingKey(redPacketId)
 	ttlSeconds := int64(constants.RedisCacheExpireHours * 3600)
 
-	lua := redis.NewScript(script.DecrPendingOnceLua)
-	if _, err := s.rds.ScriptRunCtx(ctx, lua, []string{settledKey, pendingKey}, strconv.FormatInt(ttlSeconds, 10)); err != nil {
+	if _, err := s.rds.ScriptRunCtx(ctx, decrPendingOnceScript, []string{settledKey, pendingKey}, strconv.FormatInt(ttlSeconds, 10)); err != nil {
 		logx.Errorf("DECR 未入账计数失败, redPacketId=%d, eventID=%s: %v", redPacketId, eventID, err)
 		return err
 	}
 	return nil
 }
 
-// 清理红包 Redis 缓存（领取完成 / 过期退款后调用）
-func (s *RedPacketService) CleanRedisCache(redPacketId int64) {
-	_, _ = s.rds.Del(
+// 清理红包 Redis 缓存（领取完成 / 过期退款后调用）。
+// 注意：不删 pendingKey——它在途 DECR 可能还在跑，删了会被后续 DECR 重建成负数；
+// 改由抢包 Lua 里的 EXPIRE（TTL）兜底清理。
+func (s *RedPacketService) CleanRedisCache(ctx context.Context, redPacketId int64) {
+	_, _ = s.rds.DelCtx(ctx,
 		constants.GetPoolKey(redPacketId),
 		constants.GetRecordsKey(redPacketId),
 		constants.GetRemainKey(redPacketId),
-		constants.GetPendingKey(redPacketId),
 	)
-	_, _ = s.rds.Zrem(constants.ExpireZSet, strconv.FormatInt(redPacketId, 10))
+	_, _ = s.rds.ZremCtx(ctx, constants.ExpireZSet, strconv.FormatInt(redPacketId, 10))
 }
 
 // CalculateRemainAmount 计算红包剩余金额（用于过期退款）。
@@ -337,11 +347,18 @@ func (s *RedPacketService) calculateRemainFromDB(ctx context.Context, redPacketI
 	return remain, nil
 }
 
-// 扣减用户余额
+// 扣减用户余额。
+// 返回 error 而不是 panic，让调用方（发送事务）能区分：
+//   - 余额不足 → common.InsufficientBalance（业务码 43001）
+//   - DB 故障 → common.MysqlError（系统码 50003）
 func (s *RedPacketService) DeductBalance(ctx context.Context, userId, amount int64) error {
 	affected, err := s.UserBalanceModel.DeductBalanceTx(ctx, userId, amount)
-	common.ThrowIfWithMsg(err != nil, common.MysqlError, "扣余额失败 DeductBalance", err)
-	common.ThrowIfWithMsg(affected == 0, common.MysqlError, "余额不足 DeductBalance")
+	if err != nil {
+		return common.WrapError(common.MysqlError, err)
+	}
+	if affected == 0 {
+		return common.InsufficientBalance
+	}
 	return nil
 }
 
@@ -366,8 +383,7 @@ func (s *RedPacketService) InitRedisPool(ctx context.Context, redPacketId int64,
 		argv = append(argv, strconv.FormatInt(a, 10))
 	}
 
-	initScript := redis.NewScript(script.InitRedisPoolLua)
-	_, err := s.rds.ScriptRunCtx(ctx, initScript, []string{poolKey, constants.ExpireZSet, remainKey}, argv...)
+	_, err := s.rds.ScriptRunCtx(ctx, initRedisPoolScript, []string{poolKey, constants.ExpireZSet, remainKey}, argv...)
 	if err != nil {
 		logx.Errorf("初始化红包金额池失败, redPacketId=%d: %v", redPacketId, err)
 	}

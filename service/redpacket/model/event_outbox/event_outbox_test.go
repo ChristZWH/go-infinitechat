@@ -35,12 +35,12 @@ func sampleEvent() *EventOutbox {
 	}
 }
 
-// InsertTx 非事务分支：INSERT IGNORE，返回 RowsAffected（1=新插入）
+// InsertTx 非事务分支：INSERT ... ON DUPLICATE KEY UPDATE，返回 RowsAffected（1=新插入）
 func TestInsertTxNonTransactional(t *testing.T) {
 	_, mock, m := newTestModel(t)
 	ev := sampleEvent()
 
-	mock.ExpectExec("insert ignore into `event_outbox` (`topic`, `message_key`, `dedup_key`, `payload`, `status`, `created_time`, `updated_time`) values (?, ?, ?, ?, ?, ?, ?)").
+	mock.ExpectExec("insert into `event_outbox` (`topic`, `message_key`, `dedup_key`, `payload`, `status`, `created_time`, `updated_time`) values (?, ?, ?, ?, ?, ?, ?) on duplicate key update `id` = `id`").
 		WithArgs(ev.Topic, ev.MessageKey, ev.DedupKey, ev.Payload, ev.Status, ev.CreatedTime, ev.UpdatedTime).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -56,12 +56,12 @@ func TestInsertTxNonTransactional(t *testing.T) {
 	}
 }
 
-// InsertTx 幂等：dedup_key 冲突时 INSERT IGNORE 返回 affected=0
+// InsertTx 幂等：dedup_key 冲突时 ON DUPLICATE KEY UPDATE 返回 affected=0
 func TestInsertTxIgnoresDuplicate(t *testing.T) {
 	_, mock, m := newTestModel(t)
 	ev := sampleEvent()
 
-	mock.ExpectExec("insert ignore into `event_outbox` (`topic`, `message_key`, `dedup_key`, `payload`, `status`, `created_time`, `updated_time`) values (?, ?, ?, ?, ?, ?, ?)").
+	mock.ExpectExec("insert into `event_outbox` (`topic`, `message_key`, `dedup_key`, `payload`, `status`, `created_time`, `updated_time`) values (?, ?, ?, ?, ?, ?, ?) on duplicate key update `id` = `id`").
 		WithArgs(ev.Topic, ev.MessageKey, ev.DedupKey, ev.Payload, ev.Status, ev.CreatedTime, ev.UpdatedTime).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 

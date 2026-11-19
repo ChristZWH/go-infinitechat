@@ -53,10 +53,13 @@ func NewEventOutboxModel(conn sqlx.SqlConn) EventOutboxModel {
 }
 
 // InsertTx 在事务内幂等写入一条待投递事件（复用 ctx 里的 tx session）。
-// 用 INSERT IGNORE + dedup_key 唯一索引去重：过期扫描会反复扫到同一个红包 ID，重复插入时静默跳过。
+// 用 dedup_key 唯一索引 + ON DUPLICATE KEY UPDATE id=id 去重：过期扫描会反复扫到同一个红包 ID，
+// 重复插入时静默跳过（RowsAffected=0）。
+// 用 ON DUPLICATE KEY UPDATE 而非 INSERT IGNORE：IGNORE 会把超长/非空等「非重复键」错误也吞掉
+// （同样返回 0 行），导致真正的写坏事件被静默丢弃；ON DUPLICATE KEY UPDATE 只吞重复键。
 func (m *customEventOutboxModel) InsertTx(ctx context.Context, data *EventOutbox) (int64, error) {
 	query := fmt.Sprintf(
-		"insert ignore into %s (`topic`, `message_key`, `dedup_key`, `payload`, `status`, `created_time`, `updated_time`) values (?, ?, ?, ?, ?, ?, ?)",
+		"insert into %s (`topic`, `message_key`, `dedup_key`, `payload`, `status`, `created_time`, `updated_time`) values (?, ?, ?, ?, ?, ?, ?) on duplicate key update `id` = `id`",
 		m.table,
 	)
 	args := []any{data.Topic, data.MessageKey, data.DedupKey, data.Payload, data.Status, data.CreatedTime, data.UpdatedTime}

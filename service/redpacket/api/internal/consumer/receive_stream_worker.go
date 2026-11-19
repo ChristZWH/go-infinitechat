@@ -22,7 +22,21 @@ import (
 // at-least-once：入账失败不 XACK，消息留在 pending 里，消费组稍后重投；
 // 入账本身有幂等检查（同一红包同一用户），重投不会重复加钱。
 func StartReceiveStreamWorker(svcCtx *svc.ServiceContext) {
-	go runReceiveStreamWorker(svcCtx)
+	go func() {
+		for {
+			// recover 重启：worker goroutine 意外 panic 时不能静默退出，
+			// 否则「进程还在、领取事件无人消费、Stream 持续累积被 MAXLEN 裁掉」→ 已领取未入账。
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						logx.Errorf("领取事件 worker panic，1 秒后重启: %v", r)
+					}
+				}()
+				runReceiveStreamWorker(svcCtx)
+			}()
+			time.Sleep(time.Second) // panic 或异常退出后重启
+		}
+	}()
 }
 
 func runReceiveStreamWorker(svcCtx *svc.ServiceContext) {

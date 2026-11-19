@@ -41,10 +41,10 @@ func (l *ReceiveRedPacketLogic) ReceiveRedPacket(req *types.RedPacketReceiveRequ
 	rp, err := l.svcCtx.RedPacketModel.FindOne(l.ctx, req.RedPacketId)
 	common.ThrowIf(err != nil && !errors.Is(err, sqlx.ErrNotFound), common.SystemError, err)
 	common.ThrowIfWithMsg(rp == nil, common.NotFoundError, "红包不存在")
-	common.ThrowIfWithMsg(rp.SenderId == req.UserId, common.OperationError, "不能领取自己的红包")
+	common.ThrowIfWithMsg(rp.SenderId == req.UserId, common.CannotReceiveOwnRedPacket, "不能领取自己的红包")
 
 	// 会话成员校验：非会话成员不能领（群聊=群成员，单聊=发送者好友）
-	member, memberErr := isSessionMember(l.ctx, l.svcCtx, req.UserId, rp.SenderId, rp.SessionId, rp.SessionType.Int64)
+	member, memberErr := isSessionMember(l.ctx, l.svcCtx, req.UserId, rp.SenderId, rp.ReceiverId.Int64, rp.SessionId, rp.SessionType.Int64)
 	common.ThrowIfWithMsg(memberErr != nil, common.SystemError, "系统内部故障", memberErr)
 	common.ThrowIfWithMsg(!member, common.NoAuthError, "无权领取该红包")
 
@@ -56,7 +56,7 @@ func (l *ReceiveRedPacketLogic) ReceiveRedPacket(req *types.RedPacketReceiveRequ
 	// 已领取过 -1
 	if resultCode == constants.AlreadyReceived {
 		// 获取具体领取到的金额
-		resp.Amount = l.svcCtx.RedPacketService.GetReceivedAmount(req.RedPacketId, req.UserId)
+		resp.Amount = l.svcCtx.RedPacketService.GetReceivedAmount(l.ctx, req.RedPacketId, req.UserId)
 		resp.Message = "您已经领取过该红包了"
 		// 用开头查过的 rp 的真实状态，不再是占位值
 		resp.Status = int(rp.Status)

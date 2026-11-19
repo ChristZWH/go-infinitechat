@@ -45,6 +45,7 @@ type (
 		SenderId             int64         `db:"sender_id"`               // 发送者用户 ID
 		SessionId            int64         `db:"session_id"`              // 会话 ID（单聊或群聊）
 		SessionType          sql.NullInt64 `db:"session_type"`            // 会话类型：0 群聊，1 单聊
+		ReceiverId           sql.NullInt64 `db:"receiver_id"`             // 接收者用户 ID（单聊红包才有）
 		RedPacketWrapperText string        `db:"red_packet_wrapper_text"` // 红包封面文案
 		RedPacketType        int64         `db:"red_packet_type"`         // 红包类型：0 普通红包，1 拼手气红包
 		TotalAmount          int64         `db:"total_amount"`            // 红包总金额(单位：分)
@@ -91,8 +92,8 @@ func (m *defaultRedPacketModel) FindOne(ctx context.Context, redPacketId int64) 
 func (m *defaultRedPacketModel) Insert(ctx context.Context, data *RedPacket) (sql.Result, error) {
 	redPacketRedPacketIdKey := fmt.Sprintf("%s%v", cacheRedPacketRedPacketIdPrefix, data.RedPacketId)
 	ret, err := m.ExecCtx(ctx, func(ctx context.Context, conn sqlx.SqlConn) (result sql.Result, err error) {
-		query := fmt.Sprintf("insert into %s (%s) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", m.table, redPacketRowsExpectAutoSet)
-		return conn.ExecCtx(ctx, query, data.RedPacketId, data.SenderId, data.SessionId, data.SessionType, data.RedPacketWrapperText, data.RedPacketType, data.TotalAmount, data.TotalCount, data.Status, data.CreatedTime, data.UpdatedTime)
+		query := fmt.Sprintf("insert into %s (%s) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", m.table, redPacketRowsExpectAutoSet)
+		return conn.ExecCtx(ctx, query, data.RedPacketId, data.SenderId, data.SessionId, data.SessionType, data.ReceiverId, data.RedPacketWrapperText, data.RedPacketType, data.TotalAmount, data.TotalCount, data.Status, data.CreatedTime, data.UpdatedTime)
 	}, redPacketRedPacketIdKey)
 	return ret, err
 }
@@ -101,7 +102,7 @@ func (m *defaultRedPacketModel) Update(ctx context.Context, data *RedPacket) err
 	redPacketRedPacketIdKey := fmt.Sprintf("%s%v", cacheRedPacketRedPacketIdPrefix, data.RedPacketId)
 	_, err := m.ExecCtx(ctx, func(ctx context.Context, conn sqlx.SqlConn) (result sql.Result, err error) {
 		query := fmt.Sprintf("update %s set %s where `red_packet_id` = ?", m.table, redPacketRowsWithPlaceHolder)
-		return conn.ExecCtx(ctx, query, data.SenderId, data.SessionId, data.SessionType, data.RedPacketWrapperText, data.RedPacketType, data.TotalAmount, data.TotalCount, data.Status, data.CreatedTime, data.UpdatedTime, data.RedPacketId)
+		return conn.ExecCtx(ctx, query, data.SenderId, data.SessionId, data.SessionType, data.ReceiverId, data.RedPacketWrapperText, data.RedPacketType, data.TotalAmount, data.TotalCount, data.Status, data.CreatedTime, data.UpdatedTime, data.RedPacketId)
 	}, redPacketRedPacketIdKey)
 	return err
 }

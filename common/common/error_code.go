@@ -50,6 +50,13 @@ var (
 	PasswordMismatchError = newErrorCode(42006, "两次密码不一致") // 原 LoginPasswordError：出现于注册/改密场景
 )
 
+// ============ 红包/资金相关业务错误码（43xxx）============
+var (
+	InsufficientBalance       = newErrorCode(43001, "余额不足")
+	CannotReceiveOwnRedPacket = newErrorCode(43002, "不能领取自己的红包")
+	RequestProcessing         = newErrorCode(43003, "请求处理中，请稍后重试")
+)
+
 // ============ 系统错误码（50xxx：内部故障，对外只给笼统提示，细节只进日志）============
 var (
 	SystemError         = newErrorCode(50000, "系统内部异常")

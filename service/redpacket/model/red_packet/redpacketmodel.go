@@ -42,8 +42,8 @@ func NewRedPacketModel(conn sqlx.SqlConn, c cache.CacheConf, opts ...cache.Optio
 
 func (m *customRedPacketModel) InsertTx(ctx context.Context, data *RedPacket) (sql.Result, error) {
 	if session := txctx.GetSession(ctx); session != nil {
-		query := fmt.Sprintf("insert into %s (%s) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", m.table, redPacketRowsExpectAutoSet)
-		return session.ExecCtx(ctx, query, data.RedPacketId, data.SenderId, data.SessionId, data.SessionType, data.RedPacketWrapperText, data.RedPacketType, data.TotalAmount, data.TotalCount, data.Status, data.CreatedTime, data.UpdatedTime)
+		query := fmt.Sprintf("insert into %s (%s) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", m.table, redPacketRowsExpectAutoSet)
+		return session.ExecCtx(ctx, query, data.RedPacketId, data.SenderId, data.SessionId, data.SessionType, data.ReceiverId, data.RedPacketWrapperText, data.RedPacketType, data.TotalAmount, data.TotalCount, data.Status, data.CreatedTime, data.UpdatedTime)
 	}
 	return m.Insert(ctx, data)
 }
@@ -53,7 +53,7 @@ func (m *customRedPacketModel) UpdateTx(ctx context.Context, data *RedPacket) er
 	if session := txctx.GetSession(ctx); session != nil {
 		// 占位符顺序 = redPacketRowsWithPlaceHolder 的列顺序（除主键外所有字段，最后补主键）
 		_, err := session.ExecCtx(ctx, query,
-			data.SenderId, data.SessionId, data.SessionType,
+			data.SenderId, data.SessionId, data.SessionType, data.ReceiverId,
 			data.RedPacketWrapperText, data.RedPacketType,
 			data.TotalAmount, data.TotalCount, data.Status,
 			data.CreatedTime, data.UpdatedTime, data.RedPacketId)

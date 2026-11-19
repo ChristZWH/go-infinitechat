@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -96,7 +97,7 @@ func (l *SendRedPacketLogic) sendWithIdempotency(req *types.RedPacketSendRequest
 func (l *SendRedPacketLogic) replayIdempotentResult(dedupKey string) (*types.RedPacketSendVO, error) {
 	val, err := l.svcCtx.Redis.Get(dedupKey)
 	common.ThrowIfWithMsg(err != nil, common.RedisError, "读取幂等结果失败", err)
-	common.ThrowIfWithMsg(val == "" || val == idempotencyPending, common.OperationError, "请求处理中，请稍后重试")
+	common.ThrowIfWithMsg(val == "" || val == idempotencyPending, common.RequestProcessing, "请求处理中，请稍后重试")
 
 	parts := strings.SplitN(val, ":", 2)
 	common.ThrowIfWithMsg(len(parts) != 2, common.SystemError, "幂等结果格式异常")
@@ -110,7 +111,8 @@ func (l *SendRedPacketLogic) replayIdempotentResult(dedupKey string) (*types.Red
 func (l *SendRedPacketLogic) doSendRedPacket(req *types.RedPacketSendRequest) (*types.RedPacketSendVO, error) {
 	// 业务数据准备
 	senderId := req.SenderId
-	totalAmountFen, _ := service.YuanToFen(req.Body.TotalAmount)
+	totalAmountFen, convertErr := service.YuanToFen(req.Body.TotalAmount)
+	common.ThrowIfWithMsg(convertErr != nil, common.ParamsError, "红包金额格式错误")
 	totalCount := req.Body.TotalCount
 	redPacketType := req.Body.RedPacketType
 
@@ -130,23 +132,35 @@ func (l *SendRedPacketLogic) doSendRedPacket(req *types.RedPacketSendRequest) (*
 	}
 	common.ThrowIfWithMsg(err != nil, common.SystemError, "红包金额分配失败")
 
+	// 单个红包金额上限：拼手气随机分配后可能某个超限，校验实际最大值而非平均值
+	for _, a := range amounts {
+		common.ThrowIfWithMsg(a > int64(constants.MaxSingleAmountYuan)*int64(constants.YuanToFenMultiplier), common.ParamsError, fmt.Sprintf("单个红包金额不能超过%d元", constants.MaxSingleAmountYuan))
+	}
+
 	// 构建红包消息 + 建池事件（事务前拿到 messageId / msgJSON / poolInitPayload）
 	messageId, msgJSON := l.buildRedPacketMessage(req, redPacketId)
 	poolInitPayload := l.buildPoolInitPayload(redPacketId, amounts, expireTimestamp)
 
 	// 开启事务：扣减余额 + 创建红包记录 + 记录余额日志 + 写发件箱
 	err = txctx.WithTransaction(l.ctx, l.svcCtx.SqlxConn, func(ctx context.Context) error {
-		// 1. 扣减发送者余额
-		deductErr := l.svcCtx.RedPacketService.DeductBalance(ctx, req.SenderId, totalAmountFen)
-		common.ThrowIfWithMsg(deductErr != nil, common.OperationError, "余额不足或扣款失败", deductErr)
+		// 1. 扣减发送者余额（DeductBalance 返回 error：余额不足=业务码 43001，DB 故障=系统码 50003）
+		if deductErr := l.svcCtx.RedPacketService.DeductBalance(ctx, req.SenderId, totalAmountFen); deductErr != nil {
+			return deductErr
+		}
 
 		// 2. 创建红包记录（必须用 InsertTx，go-zero 的 CachedConn.Insert 不读 ctx 里的 tx session，
 		//    否则第 3 步失败回滚时这条主表记录会留下来，变成永不退款的孤儿红包）
+		// 单聊红包落库接收者（领取授权精确到人），群聊为 NULL
+		var receiverId sql.NullInt64
+		if req.SessionType == constants.SessionTypeSignal && req.ReceiverId != nil {
+			receiverId = sql.NullInt64{Int64: *req.ReceiverId, Valid: true}
+		}
 		_, insertErr := l.svcCtx.RedPacketModel.InsertTx(ctx, &red_packet.RedPacket{
 			RedPacketId:          redPacketId,
 			SenderId:             senderId,
 			SessionId:            req.SessionId,
 			SessionType:          sql.NullInt64{Int64: int64(req.SessionType), Valid: true},
+			ReceiverId:           receiverId,
 			RedPacketWrapperText: req.Body.RedPacketWrapperText,
 			RedPacketType:        int64(req.Body.RedPacketType),
 			TotalAmount:          totalAmountFen,
@@ -166,8 +180,14 @@ func (l *SendRedPacketLogic) doSendRedPacket(req *types.RedPacketSendRequest) (*
 
 		return nil
 	})
-	common.ThrowIfWithMsg(err != nil, common.SystemError, "红包发送失败", err)
-	// 事务结束
+	// 事务结束：区分业务错误（如余额不足）与系统错误，业务码原样透传，不统一包成 500
+	if err != nil {
+		var ec common.ErrorCode
+		if errors.As(err, &ec) {
+			common.Throw(ec)
+		}
+		common.ThrowWithMsg(common.SystemError, "红包发送失败", err)
+	}
 
 	// 同步建池（快速路径，幂等）：让红包立即可领。
 	// 失败不回 500、也不在这里补写事件——pool-init 事件已在事务里落库（与扣款原子），
@@ -282,6 +302,4 @@ func (l *SendRedPacketLogic) validateSendRequest(req *types.RedPacketSendRequest
 	common.ThrowIfWithMsg(err != nil, common.ParamsError, "红包金额格式错误")
 	common.ThrowIfWithMsg(totalAmountFen <= 0, common.ParamsError, "红包金额必须大于0")
 	common.ThrowIfWithMsg(totalAmountFen < int64(req.Body.TotalCount), common.ParamsError, "红包总金额不能少于红包数量（每个红包至少1分）")
-	singleAmountYuan := float64(totalAmountFen) / float64(req.Body.TotalCount) / float64(constants.YuanToFenMultiplier)
-	common.ThrowIfWithMsg(singleAmountYuan > float64(constants.MaxSingleAmountYuan), common.ParamsError, fmt.Sprintf("单个红包金额不能超过%d元", constants.MaxSingleAmountYuan))
 }

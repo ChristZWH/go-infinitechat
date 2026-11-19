@@ -13,6 +13,7 @@ package script
 //	ARGV[2] nowArg        红包过期时间戳(毫秒)，与 Redis TIME 比较判断是否过期
 //	ARGV[3] redPacketId   红包ID（red_packet 主键，key 里的 {redPacketId} 就是它）
 //	ARGV[4] receivedTime  领取时间(毫秒)，写入 Stream 供入账使用
+//	ARGV[5] ttlSeconds    records / pending 的 TTL(秒)，防泄漏
 //
 // 返回：{金额(分), completed}；-1 已领过，-2 已过期，-3 金额池空。
 const ReceiveRedPacketLua = `
@@ -25,6 +26,7 @@ local userId     = ARGV[1]
 local nowArg     = ARGV[2]  -- 毫秒
 local redPacketId  = ARGV[3]
 local receivedTime = ARGV[4]
+local ttlSeconds   = tonumber(ARGV[5])
 
 -- 防止重复抢红包
 if redis.call('HEXISTS', recordKey, userId) == 1 then
@@ -49,6 +51,10 @@ if not amount then
 end
 
 redis.call('HSET', recordKey, userId, amount)
+-- 防泄漏：records 无 TTL 会在终态消费者都失败时永久驻留；每次 HSET 刷新 TTL（与 pool/remain 同款 25h）
+if ttlSeconds and ttlSeconds > 0 then
+		redis.call('EXPIRE', recordKey, ttlSeconds)
+end
 
 -- 与 LPOP 同脚本原子维护两个计数：
 -- 1) remainKey DECRBY：剩余金额 O(1) 读（替代 LRANGE 0 -1 全量求和）
@@ -59,6 +65,10 @@ if remainAfter < 0 then
 		redis.call('DEL', remainKey)
 end
 redis.call('INCR', pendingKey)
+-- pending 同样无 TTL，刷新 TTL 防泄漏（CleanRedisCache 已不再删 pendingKey，改由 TTL 兜底）
+if ttlSeconds and ttlSeconds > 0 then
+		redis.call('EXPIRE', pendingKey, ttlSeconds)
+end
 
 -- 判断是否领完（在 XADD 之前算好，把 completed 一起写进事件）
 local left = redis.call('LLEN', poolKey)
@@ -70,9 +80,10 @@ end
 -- 领取事件写入 Stream（发件箱）：与 LPOP/HSET 同一脚本 = 原子。
 -- 这样即使进程在 LPOP 之后、落库之前崩溃，事件也已在 Redis 持久化，
 -- 由 stream worker 消费入账（at-least-once），不存在「抢到但钱没到账」的窗口。
--- MAXLEN ~ 10000 近似裁剪：防止 worker 长时间不可用时 Stream 无界膨胀吃内存；
--- 入账是幂等的，但上限别设太小，否则会裁掉还没入账的旧消息。'*' 表示 ID 自动生成。
-redis.call('XADD', streamKey, 'MAXLEN', '~', 10000, '*',
+-- MAXLEN ~ 100000 近似裁剪：防止 worker 长时间不可用时 Stream 无界膨胀吃内存；
+-- 入账是幂等的，但上限别设太小，否则会裁掉还没入账的旧消息（worker 已加 recover 重启，
+-- 配合 10w 上限，未入账事件被裁的概率可忽略）。'*' 表示 ID 自动生成。
+redis.call('XADD', streamKey, 'MAXLEN', '~', 100000, '*',
 		'userId', userId,
 		'redPacketId', redPacketId,
 		'amount', amount,
