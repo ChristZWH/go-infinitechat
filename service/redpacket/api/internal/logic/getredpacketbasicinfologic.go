@@ -6,6 +6,7 @@ package logic
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"go-infinitechat/common/common"
 	"go-infinitechat/common/identity"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/sqlx"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type GetRedPacketBasicInfoLogic struct {
@@ -45,7 +48,9 @@ func (l *GetRedPacketBasicInfoLogic) GetRedPacketBasicInfo(req *types.RedPacketB
 	// 2. 权限校验：会话成员可见（封面所有人可见，领取记录才限发送者+领取者）
 	userId, ok := identity.UserId(l.ctx)
 	common.ThrowIfWithMsg(!ok, common.NoAuthError, "未登录")
-	common.ThrowIfWithMsg(!isSessionMember(l.ctx, l.svcCtx, userId, rp.SenderId, rp.SessionId, rp.SessionType.Int64), common.NoAuthError, "无权查看该红包")
+	member, memberErr := isSessionMember(l.ctx, l.svcCtx, userId, rp.SenderId, rp.SessionId, rp.SessionType.Int64)
+	common.ThrowIfWithMsg(memberErr != nil, common.SystemError, "系统内部故障", memberErr)
+	common.ThrowIfWithMsg(!member, common.NoAuthError, "无权查看该红包")
 
 	// 3. 计算已领取统计信息（聚合查询，只返回一行）
 	receivedCount, receivedAmountFen, statErr := l.svcCtx.RedPacketReceiveModel.CountSumByRedPacketId(l.ctx, req.RedPacketId)
@@ -68,22 +73,30 @@ func (l *GetRedPacketBasicInfoLogic) GetRedPacketBasicInfo(req *types.RedPacketB
 // isSessionMember 判断 userId 是否是红包所在会话的成员。
 // 群聊（SessionType=0）：查 user_session 群成员关系；单聊（SessionType=1）：必须是发送者好友（即单聊接收者）。
 // 用于 basic 查询的「封面可见」与 receive 的「领取授权」。
-func isSessionMember(ctx context.Context, svcCtx *svc.ServiceContext, userId, senderId, sessionId, sessionType int64) bool {
+func isSessionMember(ctx context.Context, svcCtx *svc.ServiceContext, userId, senderId, sessionId, sessionType int64) (bool, error) {
 	if userId == senderId {
-		return true
+		return true, nil
 	}
 	if svcCtx.UserRPC == nil {
-		return false
+		err := fmt.Errorf("UserRPC实例不存在")
+		return false, err
 	}
 	if sessionType == constants.SessionTypeGroup {
-		// 群聊：非成员时 GetUserSessionRole 返回 error
+		// 群聊：用 GetUserSessionRole 判断是否群成员。
+		// 服务侧约定：非成员返回 codes.NotFound，DB/RPC 故障返回其它错误——据此区分「业务拒绝」与「系统故障」。
 		_, err := svcCtx.UserRPC.GetUserSessionRole(ctx, &userrpc.UserSessionRoleReq{UserId: userId, SessionId: sessionId})
-		return err == nil
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return false, nil // 非成员，业务结果
+			}
+			return false, err // 系统故障
+		}
+		return true, nil // 有角色记录 = 成员
 	}
 	// 单聊：接收者必须是发送者好友（双方活跃且未拉黑）
 	resp, err := svcCtx.UserRPC.ValidateSingleMessage(ctx, &userrpc.ValidateSingleMessageReq{SenderId: senderId, ReceiverId: userId})
 	if err != nil {
-		return false
+		return false, err
 	}
-	return resp != nil && resp.Allowed
+	return resp != nil && resp.Allowed, nil
 }

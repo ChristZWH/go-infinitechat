@@ -7,6 +7,9 @@ import (
 	"go-infinitechat/common/identity"
 	"go-infinitechat/service/user/rpc/user"
 	"go-infinitechat/service/user/rpc/userrpc"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ensureSessionMember 返回当前登录用户 ID，并校验其属于该会话。
@@ -20,6 +23,11 @@ func ensureSessionMember(ctx context.Context, rpc userrpc.UserRpc, sessionId int
 	common.ThrowIf(!ok, common.PleaseLogin)
 
 	_, err := rpc.GetUserSessionRole(ctx, &user.UserSessionRoleReq{SessionId: sessionId, UserId: userId})
-	common.ThrowIfWithMsg(err != nil, common.NoAuthError, "您不在该会话中")
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			common.ThrowWithMsg(common.NoAuthError, "您不在该会话中")
+		}
+		common.ThrowWithMsg(common.SystemError, "查询会话成员失败", err)
+	}
 	return userId
 }

@@ -10,6 +10,8 @@ import (
 	"go-infinitechat/service/user/rpc/userrpc"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeUserRpc 只实现被测代码用到的 GetUserSessionRole，其余方法由内嵌接口兜底
@@ -61,8 +63,18 @@ func TestEnsureSessionMember(t *testing.T) {
 
 	t.Run("不是会话成员", func(t *testing.T) {
 		ctx := identity.WithUserId(context.Background(), 1001)
-		rpc := &fakeUserRpc{roleErr: errors.New("sql: no rows")}
+		// 服务侧约定：非成员返回 codes.NotFound
+		rpc := &fakeUserRpc{roleErr: status.Error(codes.NotFound, "user not in session")}
 		assertPanicCode(t, common.NoAuthError, func() {
+			ensureSessionMember(ctx, rpc, 55)
+		})
+	})
+
+	t.Run("查询会话成员系统故障", func(t *testing.T) {
+		ctx := identity.WithUserId(context.Background(), 1001)
+		// 非 codes.NotFound 的错误 = 系统故障
+		rpc := &fakeUserRpc{roleErr: errors.New("db connection failed")}
+		assertPanicCode(t, common.SystemError, func() {
 			ensureSessionMember(ctx, rpc, 55)
 		})
 	})

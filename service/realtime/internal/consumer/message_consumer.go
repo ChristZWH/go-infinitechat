@@ -12,6 +12,9 @@ import (
 	"go-infinitechat/service/user/rpc/user"
 	"strconv"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // 消息消费者
@@ -125,6 +128,11 @@ func (c *MessageConsumer) handleGroupMessage(ctx context.Context, msgReq *dto.Me
 		UserId:    senderId,
 	})
 	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			// 发送者不在群中：业务异常，丢弃该条
+			common.Errorf("[MessageConsumer][group] 发送者不在群中: senderId=%d, sessionId=%d", senderId, sessionId)
+			return
+		}
 		common.Errorf("[MessageConsumer][group] RPC 查询发送者角色失败: senderId=%d, sessionId=%d, err=%s", senderId, sessionId, err.Error())
 		return
 	}
